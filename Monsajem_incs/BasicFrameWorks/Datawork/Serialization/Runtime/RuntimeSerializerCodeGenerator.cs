@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using System.Text;
+using Microsoft.CodeAnalysis.CSharp;
 using Monsajem_Incs.Serialization;
 
 namespace Monsajem_Incs.Serialization.Runtime
@@ -208,6 +209,11 @@ namespace Monsajem_Incs.Serialization.Runtime
                 return "global::" + type.FullName.Replace('+', '.');
             }
 
+            private static string Identifier(string name)
+            {
+                return SyntaxFacts.GetKeywordKind(name) == SyntaxKind.None ? name : "@" + name;
+            }
+
             private static string Literal(string value)
             {
                 return "\"" + value
@@ -222,22 +228,33 @@ namespace Monsajem_Incs.Serialization.Runtime
             {
                 foreach (var field in _fields)
                 {
+                    var needsGetter = !field.Field.IsPublic;
+                    var needsSetter = !field.Field.IsPublic || field.Field.IsInitOnly || field.Field.DeclaringType.IsValueType;
+                    if (!needsGetter && !needsSetter)
+                        continue;
+
                     var fieldType = GetTypeName(field.Field.FieldType);
                     var ownerType = GetTypeName(field.Field.DeclaringType);
                     var declaringName = Literal(field.Field.DeclaringType.AssemblyQualifiedName);
                     var fieldName = Literal(field.Field.Name);
 
-                    code.Append("private static readonly global::System.Func<object, ").Append(fieldType)
-                        .Append("> __get_").Append(field.Index)
-                        .Append(" = global::Monsajem_Incs.Serialization.Runtime.RuntimeFieldAccess.CreateGetter<")
-                        .Append(fieldType).Append(">(typeof(").Append(ownerType).Append("), ")
-                        .Append(fieldName).Append(", ").Append(declaringName).AppendLine(");");
+                    if (needsGetter)
+                    {
+                        code.Append("private static readonly global::System.Func<object, ").Append(fieldType)
+                            .Append("> __get_").Append(field.Index)
+                            .Append(" = global::Monsajem_Incs.Serialization.Runtime.RuntimeFieldAccess.CreateGetter<")
+                            .Append(fieldType).Append(">(typeof(").Append(ownerType).Append("), ")
+                            .Append(fieldName).Append(", ").Append(declaringName).AppendLine(");");
+                    }
 
-                    code.Append("private static readonly global::System.Action<object, ").Append(fieldType)
-                        .Append("> __set_").Append(field.Index)
-                        .Append(" = global::Monsajem_Incs.Serialization.Runtime.RuntimeFieldAccess.CreateSetter<")
-                        .Append(fieldType).Append(">(typeof(").Append(ownerType).Append("), ")
-                        .Append(fieldName).Append(", ").Append(declaringName).AppendLine(");");
+                    if (needsSetter)
+                    {
+                        code.Append("private static readonly global::System.Action<object, ").Append(fieldType)
+                            .Append("> __set_").Append(field.Index)
+                            .Append(" = global::Monsajem_Incs.Serialization.Runtime.RuntimeFieldAccess.CreateSetter<")
+                            .Append(fieldType).Append(">(typeof(").Append(ownerType).Append("), ")
+                            .Append(fieldName).Append(", ").Append(declaringName).AppendLine(");");
+                    }
                 }
             }
 
@@ -466,8 +483,11 @@ namespace Monsajem_Incs.Serialization.Runtime
 
                     foreach (var field in plan.Fields)
                     {
-                        code.Append("var field_").Append(field.Index).Append(" = __get_")
-                            .Append(field.Index).AppendLine("(value);");
+                        if (field.Field.IsPublic)
+                            code.Append("var field_").Append(field.Index).Append(" = value.").Append(Identifier(field.Field.Name)).AppendLine(";");
+                        else
+                            code.Append("var field_").Append(field.Index).Append(" = __get_").Append(field.Index).AppendLine("(value);");
+
                         code.Append("Write_").Append(_plansByType[field.Field.FieldType].Id)
                             .Append("(writer, field_").Append(field.Index).AppendLine(", trustToType);");
                     }
@@ -628,8 +648,13 @@ namespace Monsajem_Incs.Serialization.Runtime
                         code.Append("var field_").Append(field.Index).Append(" = (")
                             .Append(GetTypeName(field.Field.FieldType)).Append(")Read_")
                             .Append(_plansByType[field.Field.FieldType].Id).AppendLine("(reader, trustToType);");
-                        code.Append("__set_").Append(field.Index).Append("(instance, field_")
-                            .Append(field.Index).AppendLine(");");
+
+                        if (!type.IsValueType && field.Field.IsPublic && !field.Field.IsInitOnly)
+                            code.Append("((").Append(GetTypeName(type)).Append(")instance).").Append(Identifier(field.Field.Name))
+                                .Append(" = field_").Append(field.Index).AppendLine(";");
+                        else
+                            code.Append("__set_").Append(field.Index).Append("(instance, field_")
+                                .Append(field.Index).AppendLine(");");
                     }
 
                     if (!type.IsValueType && typeof(IAfterDeserialize).IsAssignableFrom(type))
