@@ -104,9 +104,16 @@ For direct Promise-based calls, `NewHttp.Client.Call(path, data)` returns a
 `status`, `contentType` and `body` properties. `Client.Notify` sends a call and
 logs a rejected Promise to the browser console.
 
-The helpers for previous server action patterns are available as:
+The parameterless-delegate overload used by `js.RunAtServer(() => { ... })` is
+registered on the server while the HTML page is being generated. The browser receives
+only a random action token, and the server binds that token to the page's WebSocket
+ticket. The action can be invoked only from that same page session. This path does not
+serialize or deserialize a delegate sent by the browser, so it does not require setting
+`EnableRemoteDelegates` or `AuthorizeRemoteDelegate`.
 
-- `NewHttp.Client.RunAtServer(Action)`
+The typed overloads below retain the legacy serialized-delegate transport and therefore
+still require the explicit remote-delegate security configuration described later:
+
 - `NewHttp.Client.RunAtServer(Action<string>, String_js)`
 - `NewHttp.Client.RunAtServer(Action<WebData[]>, Ref_js)`
 - `NewHttp.Client.RunAtServer(Action<MultyPartData[]>, Ref_js)`
@@ -186,10 +193,12 @@ Serialized delegate execution is powerful. The original implementation registere
 Action, ActionWithJDData, ActionWithJMData and continuation routes automatically
 and allowed delegate execution without an authorization layer.
 
-The new implementation keeps compatible action routes, but remote delegate execution
-is disabled by default. This restriction also applies to `js.RunAtServer(Action)` and
-the `NewHttp.Client.RunAtServer(...)` overloads. They require both
-`EnableRemoteDelegates = true` and an explicit authorization callback:
+The new implementation keeps the legacy serialized-delegate routes for compatibility,
+but remote delegate execution through those routes is disabled by default. The
+parameterless `js.RunAtServer(Action)` overload uses server-side action registration
+and does not use this mechanism. The remaining typed overloads that serialize a
+delegate require both `EnableRemoteDelegates = true` and an explicit authorization
+callback:
 
     var options = new NewHttp.ServiceOptions
     {
