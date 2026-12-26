@@ -109,6 +109,21 @@ namespace Monsajem_Incs.HttpService.NewHttpService
             CurrentContext.Value ?? throw new InvalidOperationException(
                 "This operation must run inside a NewHttpService request handler.");
 
+        internal static string? BrowserTicket => Current.BrowserTicket;
+
+        internal static string RegisterRemoteAction(Action action)
+        {
+            if (action == null)
+                throw new ArgumentNullException(nameof(action));
+
+            var context = Current;
+            var ticket = context.BrowserTicket ??
+                throw new InvalidOperationException(
+                    "js.RunAtServer(Action) must be registered while generating an HTML page with InjectBrowserClient enabled.");
+
+            return context.Service.RegisterRemoteAction(ticket, action);
+        }
+
         public static HttpListenerContext? MyContext => CurrentContext.Value?.HttpContext;
         public static string[] Steps => CurrentContext.Value?.Segments ?? Array.Empty<string>();
         public static RequestData Data => new(Current.Payload);
