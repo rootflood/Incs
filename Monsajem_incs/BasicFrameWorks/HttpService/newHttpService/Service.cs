@@ -310,18 +310,20 @@ namespace Monsajem_Incs.HttpService.NewHttpService
         private void InvokeRegisteredRemoteAction(string actionId)
         {
             if (!_remoteActions.TryGetValue(actionId, out var registered))
-                throw new UnauthorizedAccessException(
+                throw new RemoteDelegateAuthorizationException(
                     "The browser action token is invalid or has expired.");
 
             var browserTicket = Request.BrowserTicket;
-            if (string.IsNullOrEmpty(browserTicket))
-                throw new UnauthorizedAccessException(
-                    "The browser action requires its original WebSocket page session.");
+            if (string.IsNullOrEmpty(browserTicket) ||
+                !_issuedTickets.TryGetValue(browserTicket, out var expiresAt) ||
+                expiresAt <= DateTimeOffset.UtcNow)
+                throw new RemoteDelegateAuthorizationException(
+                    "The browser action requires a valid, unexpired WebSocket page session.");
 
             var expected = Encoding.UTF8.GetBytes(registered.BrowserTicket);
             var actual = Encoding.UTF8.GetBytes(browserTicket);
             if (!CryptographicOperations.FixedTimeEquals(expected, actual))
-                throw new UnauthorizedAccessException(
+                throw new RemoteDelegateAuthorizationException(
                     "The browser action belongs to a different page session.");
 
             registered.Action();
