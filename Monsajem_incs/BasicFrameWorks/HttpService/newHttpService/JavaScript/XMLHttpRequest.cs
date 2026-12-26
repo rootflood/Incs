@@ -43,7 +43,7 @@ namespace Monsajem_Incs.HttpService.NewHttpService.JavaScript
 
         private void SendCore()
         {
-            if (_path == null)
+            if (_path is null)
                 throw new InvalidOperationException("Open_Get or Open_Post must be called before Send.");
 
             var path = _path.HowGet;
