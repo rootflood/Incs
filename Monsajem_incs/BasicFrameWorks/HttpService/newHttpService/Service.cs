@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Net;
 using System.Net.WebSockets;
+using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -27,7 +28,11 @@ namespace Monsajem_Incs.HttpService.NewHttpService
             new(StringComparer.Ordinal);
         private readonly ConcurrentDictionary<string, DateTimeOffset> _issuedTickets =
             new(StringComparer.Ordinal);
+        private readonly ConcurrentDictionary<string, RegisteredBrowserAction> _remoteActions =
+            new(StringComparer.Ordinal);
         private Task? _acceptLoop;
+
+        private sealed record RegisteredBrowserAction(string BrowserTicket, Action Action);
         private int _started;
         private bool _debugConsole;
 
@@ -89,6 +94,7 @@ namespace Monsajem_Incs.HttpService.NewHttpService
             _shutdown.Cancel();
             _issuedTickets.Clear();
             _waitingHttp.Clear();
+            _remoteActions.Clear();
             try { _listener.Stop(); } catch { }
             foreach (var session in _sessions.Values)
                 _ = session.CloseAsync();
@@ -281,6 +287,46 @@ namespace Monsajem_Incs.HttpService.NewHttpService
             }
         }
 
+        internal string RegisterRemoteAction(string browserTicket, Action action)
+        {
+            if (string.IsNullOrWhiteSpace(browserTicket))
+                throw new ArgumentException("A browser page ticket is required.", nameof(browserTicket));
+            if (action == null)
+                throw new ArgumentNullException(nameof(action));
+            if (!_issuedTickets.ContainsKey(browserTicket))
+                throw new InvalidOperationException("The browser page ticket is missing or expired.");
+
+            string actionId;
+            do
+            {
+                actionId = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+            }
+            while (!_remoteActions.TryAdd(
+                actionId, new RegisteredBrowserAction(browserTicket, action)));
+
+            return actionId;
+        }
+
+        private void InvokeRegisteredRemoteAction(string actionId)
+        {
+            if (!_remoteActions.TryGetValue(actionId, out var registered))
+                throw new UnauthorizedAccessException(
+                    "The browser action token is invalid or has expired.");
+
+            var browserTicket = Request.BrowserTicket;
+            if (string.IsNullOrEmpty(browserTicket))
+                throw new UnauthorizedAccessException(
+                    "The browser action requires its original WebSocket page session.");
+
+            var expected = Encoding.UTF8.GetBytes(registered.BrowserTicket);
+            var actual = Encoding.UTF8.GetBytes(browserTicket);
+            if (!CryptographicOperations.FixedTimeEquals(expected, actual))
+                throw new UnauthorizedAccessException(
+                    "The browser action belongs to a different page session.");
+
+            registered.Action();
+        }
+
         internal RequestContext CreateWebSocketRequest(
             WebSocketClientSession session, string requestId, string path,
             string method, string payload, UploadedFile[] files)
@@ -288,6 +334,7 @@ namespace Monsajem_Incs.HttpService.NewHttpService
             var context = new RequestContext(this, path, requestId)
             {
                 Session = session,
+                BrowserTicket = session.TicketId,
                 BaseUri = session.BaseUri,
                 RemoteAddress = session.RemoteAddress,
                 IdentityName = session.IdentityName,
@@ -432,8 +479,16 @@ namespace Monsajem_Incs.HttpService.NewHttpService
             var now = DateTimeOffset.UtcNow;
             foreach (var ticket in _issuedTickets)
             {
-                if (ticket.Value <= now)
-                    _issuedTickets.TryRemove(ticket.Key, out _);
+                if (ticket.Value <= now &&
+                    _issuedTickets.TryRemove(ticket.Key, out _))
+                {
+                    foreach (var action in _remoteActions)
+                    {
+                        if (string.Equals(action.Value.BrowserTicket, ticket.Key,
+                            StringComparison.Ordinal))
+                            _remoteActions.TryRemove(action.Key, out _);
+                    }
+                }
             }
         }
 
@@ -441,6 +496,14 @@ namespace Monsajem_Incs.HttpService.NewHttpService
         {
             AddService("Action", () =>
             {
+                var actionId = Request.Data.ReadString("actionId");
+                if (!string.IsNullOrWhiteSpace(actionId))
+                {
+                    InvokeRegisteredRemoteAction(actionId);
+                    return;
+                }
+
+                // Compatibility path for callers that still send serialized delegates.
                 var action = Request.Data.ReadString("action") ?? Request.Data.ToString();
                 InvokeRemoteDelegate("Action", action);
             });
