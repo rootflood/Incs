@@ -443,8 +443,9 @@ namespace Monsajem_Incs.HttpService.NewHttpService
 
         public static void RunAtServer(Action action)
         {
-            var encoded = EncodeDelegate(action);
-            EmitCall("/Action", JsonSerializer.Serialize(encoded));
+            var actionId = Request.RegisterRemoteAction(action);
+            EmitCall("/Action",
+                "{actionId:" + JsonSerializer.Serialize(actionId) + "}");
         }
 
         public static void RunAtServer(Action<string> action, String_js data)
