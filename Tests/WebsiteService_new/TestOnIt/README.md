@@ -4,7 +4,7 @@ This is a Windows Forms executable that hosts the WebsiteService example.
 
 ## Run
 
-    dotnet run --project Tests/WebsiteService/TestOnIt/TestOnIt.csproj
+    dotnet run --project Tests/WebsiteService_new/TestOnIt/TestOnIt.csproj
 
 The project targets net8.0-windows and embeds the HTML page and image under Files. Build/run it on Windows with the Windows Desktop .NET workload.
 

@@ -4,9 +4,9 @@ This project demonstrates the library HttpService integrated into a Windows Form
 
 ## Run
 
-Open Tests/WebsiteService/HttpService.sln in Visual Studio on Windows, or run the Windows-targeted project from a compatible .NET 8 Windows environment:
+Open Tests/WebsiteService_new/HttpService.sln in Visual Studio on Windows, or run the Windows-targeted project from a compatible .NET 8 Windows environment:
 
-    dotnet run --project Tests/WebsiteService/TestOnIt/TestOnIt.csproj
+    dotnet run --project Tests/WebsiteService_new/TestOnIt/TestOnIt.csproj
 
 The project targets net8.0-windows and uses WinForms. It is not a cross-platform console sample.
 
