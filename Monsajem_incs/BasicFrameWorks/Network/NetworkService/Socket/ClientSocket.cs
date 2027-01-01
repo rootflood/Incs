@@ -194,14 +194,14 @@ namespace Monsajem_Incs.Net.Base.Socket
                 Console.WriteLine($"Net:{Address} Sended " + Data.Length);
 #endif
             }
-#if TRACE_NET
             catch (Exception ex)
             {
-                Console.WriteLine($"Net:{Address} Send Faild " + Data.Length);
+#if TRACE_NET
+                Console.WriteLine($"Net:{Address} Send Faild " + (Data?.Length ?? 0));
                 Console.WriteLine(ex.Message);
+#endif
                 throw;
             }
-#endif
         }
 
         public Task Send(byte[] Data) =>
