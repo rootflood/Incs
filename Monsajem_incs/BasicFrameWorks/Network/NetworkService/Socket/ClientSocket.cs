@@ -63,6 +63,9 @@ namespace Monsajem_Incs.Net.Base.Socket
 #endif
 
         private Locker<int> Sendings = new();
+        // Serialize all writes. SendPacket holds this lock for both its header
+        // and payload so concurrent packets cannot interleave on the TCP stream.
+        private readonly System.Threading.SemaphoreSlim SendLock = new(1, 1);
         public event Action<Exception> OnError;
         private AddressType P_Address;
 
@@ -80,17 +83,64 @@ namespace Monsajem_Incs.Net.Base.Socket
             {
 #if DEBUG
                 AddDebugInfo("Connection Changed To " + value + " in \n" +
-
                         string.Concat(new System.Diagnostics.StackTrace(true).GetFrames().
                         Select((c) => "\nMethod> " + c.GetMethod().DeclaringType.ToString() + "." +
                                                   c.GetMethod().Name +
                                      "\nFile> " + c.GetFileName() +
                                      "\nLine> " + c.GetFileLineNumber())));
-
 #endif
                 if (value != P_IsConnected.Value)
                 {
                     P_IsConnected.Value = value;
+                }
+            }
+        }
+
+        private void ThrowSocketClosed(string Operation)
+        {
+            var ExMSG = "socket connection Changed in " + Operation;
+            var Ex = new SocketClosedExeption(ExMSG);
+#if DEBUG
+            AddDebugInfo(ExMSG);
+            Ex.DebugInfo = DebugInfo;
+#endif
+            OnError?.Invoke(Ex);
+            throw Ex;
+        }
+
+        // Register a send before waiting for SendLock. Disconnect therefore
+        // waits for queued as well as currently executing sends.
+        private async Task ExecuteSend(Func<Task> SendAction)
+        {
+            var Registered = false;
+            using (P_IsConnected.Lock())
+            {
+                if (P_IsConnected.Value == false)
+                    ThrowSocketClosed("_Send(byte[] Data)");
+
+                using (Sendings.Lock())
+                    Sendings.Value++;
+                Registered = true;
+            }
+
+            try
+            {
+                await SendLock.WaitAsync().ConfigureAwait(false);
+                try
+                {
+                    await SendAction().ConfigureAwait(false);
+                }
+                finally
+                {
+                    SendLock.Release();
+                }
+            }
+            finally
+            {
+                if (Registered)
+                {
+                    using (Sendings.Lock())
+                        Sendings.Value--;
                 }
             }
         }
@@ -102,42 +152,44 @@ namespace Monsajem_Incs.Net.Base.Socket
 #if TRACE_NET
                 Console.WriteLine($"Net:{Address} Sending " + Data.Length);
 #endif
-                Task[] Tasks;
+                Task SendTask;
+                Task ConnectionChanged;
                 using (P_IsConnected.Lock())
                 {
                     if (P_IsConnected.Value == false)
-                    {
-                        var ExMSG = "socket connection Changed in _Send(byte[] Data)";
-                        var Ex = new SocketClosedExeption(ExMSG);
-#if DEBUG
-                        AddDebugInfo(ExMSG);
-                        Ex.DebugInfo = DebugInfo;
-#endif
-                        OnError?.Invoke(Ex);
-                        throw Ex;
-                    }
-                    Tasks = new Task[] {
-                        Inner_Send(Data),
-                        P_IsConnected.WaitForChange()};
+                        ThrowSocketClosed("_Send(byte[] Data)");
+
+                    SendTask = Inner_Send(Data);
+                    ConnectionChanged = P_IsConnected.WaitForChange();
                 }
-                using (Sendings.Lock())
-                    Sendings.Value++;
+
 #if DEBUG
-                var ResultTask = await Task.WhenAny(Tasks).TimeOut(SendTimeOut);
+                var CompletedTask = await Task.WhenAny(SendTask, ConnectionChanged).TimeOut(SendTimeOut);
 #else
-                var ResultTask = await Task.WhenAny(Tasks);
+                var CompletedTask = await Task.WhenAny(SendTask, ConnectionChanged);
 #endif
-                if (P_IsConnected.LockedValue == false)
+                if (CompletedTask != SendTask)
                 {
-                    var ExMSG = "socket connection Changed in _Send(byte[] Data)";
-                    var Ex = new SocketClosedExeption(ExMSG);
-#if DEBUG
-                    AddDebugInfo(ExMSG);
-                    Ex.DebugInfo = DebugInfo;
-#endif
-                    OnError?.Invoke(Ex);
-                    throw Ex;
+                    // Wait for the underlying write to settle before releasing
+                    // SendLock; otherwise a subsequent write could overlap it.
+                    try
+                    {
+                        await SendTask.ConfigureAwait(false);
+                    }
+                    catch
+                    {
+                        // The connection state change is the primary failure.
+                    }
+                    ThrowSocketClosed("_Send(byte[] Data)");
                 }
+
+                // WhenWhenAny completes with a faulted send task, awaiting it is
+                // required to propagate the socket error to the caller.
+                await SendTask.ConfigureAwait(false);
+
+                if (P_IsConnected.LockedValue == false)
+                    ThrowSocketClosed("_Send(byte[] Data)");
+
 #if TRACE_NET
                 Console.WriteLine($"Net:{Address} Sended " + Data.Length);
 #endif
@@ -150,67 +202,66 @@ namespace Monsajem_Incs.Net.Base.Socket
                 throw;
             }
 #endif
-            finally
-            {
-                using (Sendings.Lock())
-                    Sendings.Value--;
-            }
         }
 
-        public async Task Send(byte[] Data)
-        {
-            await _Send(Data);
-        }
+        public Task Send(byte[] Data) =>
+            ExecuteSend(() => _Send(Data));
 
         public virtual async Task<int> Recive(byte[] Buffer)
         {
+            if (Buffer == null)
+                throw new ArgumentNullException(nameof(Buffer));
+            if (Buffer.Length == 0)
+                return 0;
+
 #if TRACE_NET
             Console.WriteLine($"Net:{Address} Reciveing ...");
 #endif
-            Task[] SomthingRecived = null;
-            using (P_IsConnected.Lock() + RecivedBuffer.Lock())
+            while (true)
             {
-                if (RecivedBuffer.Value.Length == 0)
+                Task[] SomthingRecived = null;
+                using (P_IsConnected.Lock() + RecivedBuffer.Lock())
                 {
-                    if (P_IsConnected.Value == false)
+                    if (RecivedBuffer.Value.Length == 0)
                     {
+                        if (P_IsConnected.Value == false)
+                            ThrowSocketClosed("Recive(byte[] Buffer)");
 
-                        var ExMSG = "socket connection Changed in Recive(byte[] Buffer)";
-                        var Ex = new SocketClosedExeption(ExMSG);
-#if DEBUG
-                        AddDebugInfo(ExMSG);
-                        Ex.DebugInfo = DebugInfo;
-#endif
-                        OnError?.Invoke(Ex);
-                        throw Ex;
+                        SomthingRecived = new Task[] {
+                            RecivedBuffer.WaitForChange(),
+                            P_IsConnected.WaitForChange()
+                        };
                     }
-                    SomthingRecived = new Task[] { RecivedBuffer.WaitForChange(),
-                                                   P_IsConnected.WaitForChange()};
                 }
-            }
-            if (SomthingRecived != null)
-            {
+
+                if (SomthingRecived != null)
+                {
 #if TRACE_NET
-                Console.WriteLine($"Net:{Address} Reciveing Waiting ...");
+                    Console.WriteLine($"Net:{Address} Reciveing Waiting ...");
 #endif
 #if DEBUG
-                var ResultTask = await Task.WhenAny(SomthingRecived).TimeOut(ReciveTimeOut);
+                    await Task.WhenAny(SomthingRecived).TimeOut(ReciveTimeOut);
 #else
-                var ResultTask = await Task.WhenAny(SomthingRecived);
+                    await Task.WhenAny(SomthingRecived);
 #endif
-            }
-            using (RecivedBuffer.Lock())
-            {
-                var R_Buffer = RecivedBuffer.Value;
+                }
+
+                using (RecivedBuffer.Lock())
+                {
+                    var R_Buffer = RecivedBuffer.Value;
 
 #if TRACE_NET
-                Console.WriteLine($"Net:{Address} Recived " + R_Buffer.Length);
+                    Console.WriteLine($"Net:{Address} Recived " + R_Buffer.Length);
 #endif
-                var Position = Buffer.Length > R_Buffer.Length ? R_Buffer.Length - 1 : Buffer.Length - 1;
-                var Recived = PopTo(ref R_Buffer, Position);
-                RecivedBuffer.Value = R_Buffer;
-                Recived.CopyTo(Buffer, 0);
-                return Recived.Length;
+                    if (R_Buffer.Length == 0)
+                        continue;
+
+                    var Position = Math.Min(Buffer.Length, R_Buffer.Length) - 1;
+                    var Recived = PopTo(ref R_Buffer, Position);
+                    RecivedBuffer.Value = R_Buffer;
+                    Recived.CopyTo(Buffer, 0);
+                    return Recived.Length;
+                }
             }
         }
 
@@ -305,11 +356,9 @@ namespace Monsajem_Incs.Net.Base.Socket
 
         public async Task<byte[]> Recive(int Size)
         {
-
-#if DEBUG
             if (Size < 0)
-                throw new Exception("Recive size is wrong!");
-#endif
+                throw new ArgumentOutOfRangeException(nameof(Size));
+
 #if TRACE_NET
             var OldSize = Size;
             Console.WriteLine($"Net:{Address} Reciving For Size 0/{OldSize}");
@@ -324,8 +373,7 @@ namespace Monsajem_Incs.Net.Base.Socket
                     currentBuffer_Size);
                 Size -= currentBuffer_Size;
 #if TRACE_NET
-
-                Console.WriteLine($"Net:{Address} Reciving For Size {OldSize-Size}/{OldSize}");
+                Console.WriteLine($"Net:{Address} Reciving For Size {OldSize - Size}/{OldSize}");
 #endif
             }
 #if TRACE_NET
@@ -333,17 +381,22 @@ namespace Monsajem_Incs.Net.Base.Socket
 #endif
             return Result;
         }
-        public async Task SendPacket(byte[] Data)
+
+        public Task SendPacket(byte[] Data)
         {
+            return ExecuteSend(async () =>
+            {
 #if TRACE_NET
-            Console.WriteLine($"Net:{Address} Sending Packet " + Data.Length);
+                Console.WriteLine($"Net:{Address} Sending Packet " + Data.Length);
 #endif
-            await Send(BitConverter.GetBytes(Data.Length));
-            await Send(Data);
+                await _Send(BitConverter.GetBytes(Data.Length)).ConfigureAwait(false);
+                await _Send(Data).ConfigureAwait(false);
 #if TRACE_NET
-            Console.WriteLine($"Net:{Address} Sendeded Packet " + Data.Length);
+                Console.WriteLine($"Net:{Address} Sendeded Packet " + Data.Length);
 #endif
+            });
         }
+
         public async Task<byte[]> RecivePacket()
         {
 #if TRACE_NET
@@ -353,6 +406,9 @@ namespace Monsajem_Incs.Net.Base.Socket
 #if TRACE_NET
             Console.WriteLine($"Net:{Address} Reciving Packet " + PacketSize);
 #endif
+            if (PacketSize < 0)
+                throw new InvalidOperationException("The received packet length cannot be negative.");
+
             var Result = await Recive(PacketSize);
 
 #if TRACE_NET
