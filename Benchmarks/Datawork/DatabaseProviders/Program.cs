@@ -526,7 +526,7 @@ internal static class Program
         var temporaryPath = fullOutputPath + ".tmp";
         File.WriteAllText(
             temporaryPath,
-            JsonSerializer.Serialize(result, new JsonSerializerOptions
+            System.Text.Json.JsonSerializer.Serialize(result, new JsonSerializerOptions
             {
                 WriteIndented = true,
                 PropertyNamingPolicy = JsonNamingPolicy.CamelCase
