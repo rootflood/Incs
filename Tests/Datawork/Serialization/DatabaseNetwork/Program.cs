@@ -61,6 +61,8 @@ internal static class Program
             ("ArrayTable in-memory provider serialization", () => RunSync(TestArrayTable)),
             ("StreamTable record serialization", () => RunSync(TestStreamTable)),
             ("CDNTable register serialization", () => RunSync(() => TestCdnTable(root))),
+            ("Network Enumerable Count and Reset", () => RunSync(TestNetworkEnumerable)),
+            ("Network socket packet ordering and send failure propagation", TestNetworkSocket),
             ("TCP NetworkService serialization and database synchronization", TestTcpNetwork)
         };
 
@@ -449,6 +451,127 @@ internal static class Program
             try { listener.ServerSocket.Close(); }
             catch { }
         }
+    }
+
+
+    private static void TestNetworkEnumerable()
+    {
+        var enumerable = new Monsajem_Incs.Net.Base.Enumerable<int>();
+        var current = 0;
+        enumerable.Current = () => current++;
+        enumerable.Count = 3;
+
+        var iterator = ((IEnumerable<int>)enumerable).GetEnumerator();
+        var itemCount = 0;
+        while (iterator.MoveNext())
+        {
+            _ = iterator.Current;
+            itemCount++;
+        }
+        Assert(itemCount == 3, "Network Enumerable.Count did not stop after the requested number of items.");
+
+        // Reset must restore both the underlying count and the first MoveNext
+        // behavior; otherwise the first item is skipped on a second pass.
+        iterator.Reset();
+        itemCount = 0;
+        while (iterator.MoveNext())
+        {
+            _ = iterator.Current;
+            itemCount++;
+        }
+        Assert(itemCount == 3, "Network Enumerable.Reset did not restart the enumeration.");
+        iterator.Dispose();
+    }
+
+    private static async Task TestNetworkSocket()
+    {
+        var socket = new RecordingClientSocket();
+        await socket.Connect(1).ConfigureAwait(false);
+        try
+        {
+            var firstPayload = new byte[] { 11, 12, 13 };
+            var secondPayload = new byte[] { 21, 22 };
+
+            await Task.WhenAll(
+                socket.SendPacket(firstPayload),
+                socket.SendPacket(secondPayload)).ConfigureAwait(false);
+
+            var writes = socket.GetWrites();
+            Assert(writes.Length == 4, "Concurrent packet sends did not produce two complete packet frames.");
+
+            var firstPacketIsWhole =
+                writes[0].SequenceEqual(BitConverter.GetBytes(firstPayload.Length)) &&
+                writes[1].SequenceEqual(firstPayload) &&
+                writes[2].SequenceEqual(BitConverter.GetBytes(secondPayload.Length)) &&
+                writes[3].SequenceEqual(secondPayload);
+            var secondPacketIsWhole =
+                writes[0].SequenceEqual(BitConverter.GetBytes(secondPayload.Length)) &&
+                writes[1].SequenceEqual(secondPayload) &&
+                writes[2].SequenceEqual(BitConverter.GetBytes(firstPayload.Length)) &&
+                writes[3].SequenceEqual(firstPayload);
+
+            Assert(firstPacketIsWhole || secondPacketIsWhole,
+                "Concurrent SendPacket calls interleaved packet headers and payloads.");
+        }
+        finally
+        {
+            await socket.Close().ConfigureAwait(false);
+        }
+
+        var failingSocket = new FailingClientSocket();
+        await failingSocket.Connect(1).ConfigureAwait(false);
+        var failureWasPropagated = false;
+        try
+        {
+            await failingSocket.Send(new byte[] { 1 }).ConfigureAwait(false);
+        }
+        catch (IOException)
+        {
+            failureWasPropagated = true;
+        }
+        finally
+        {
+            await failingSocket.Close().ConfigureAwait(false);
+        }
+
+        Assert(failureWasPropagated,
+            "ClientSocket.Send swallowed an exception raised by the underlying transport.");
+    }
+
+    private sealed class RecordingClientSocket :
+        Monsajem_Incs.Net.Base.Socket.ClientSocket<int>
+    {
+        private readonly object Sync = new();
+        private readonly List<byte[]> Writes = new();
+
+        protected override Task Inner_Connect(int Address) => Task.CompletedTask;
+
+        protected override Task Inner_Disconnect() => Task.CompletedTask;
+
+        protected override async Task Inner_Send(byte[] Data)
+        {
+            // Encourage concurrent callers to overlap at the transport layer.
+            await Task.Delay(10).ConfigureAwait(false);
+            lock (Sync)
+                Writes.Add((byte[])Data.Clone());
+        }
+
+        public byte[][] GetWrites()
+        {
+            lock (Sync)
+                return Writes.Select(Data => (byte[])Data.Clone()).ToArray();
+        }
+    }
+
+    private sealed class FailingClientSocket :
+        Monsajem_Incs.Net.Base.Socket.ClientSocket<int>
+    {
+        protected override Task Inner_Connect(int Address) => Task.CompletedTask;
+
+        protected override Task Inner_Disconnect() => Task.CompletedTask;
+
+        protected override Task Inner_Send(byte[] Data) =>
+            Task.FromException(new IOException("Simulated transport send failure."));
     }
 
     private static async Task TraceTaskCompletion(string name, Task task)
