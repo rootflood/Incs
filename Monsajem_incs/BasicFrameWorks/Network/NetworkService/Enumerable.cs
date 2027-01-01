@@ -12,7 +12,8 @@ namespace Monsajem_Incs.Net.Base
             {
                 var C = 0;
                 While = () => C < value;
-                MoveNext = () => value += 1;
+                MoveNext = () => C++;
+                Reset = () => C = 0;
             }
         }
         public Func<bool> While;
@@ -42,7 +43,8 @@ namespace Monsajem_Incs.Net.Base
                 Action Dispose)
             {
                 P_GetCurrent = GetCurrent;
-                P_MoveNext = () => P_MoveNext = MoveNext;
+                P_FirstMoveNext = () => P_MoveNext = MoveNext;
+                P_MoveNext = P_FirstMoveNext;
                 P_Reset = Reset;
                 P_Dispose = Dispose;
                 P_IsEnd = IsEnd;
@@ -50,6 +52,7 @@ namespace Monsajem_Incs.Net.Base
 
             private Func<bool> P_IsEnd;
             private Action P_MoveNext;
+            private Action P_FirstMoveNext;
             private Func<t> P_GetCurrent;
             private Action P_Reset;
             private Action P_Dispose;
@@ -72,6 +75,7 @@ namespace Monsajem_Incs.Net.Base
             public void Reset()
             {
                 P_Reset?.Invoke();
+                P_MoveNext = P_FirstMoveNext;
             }
         }
     }
