@@ -183,7 +183,7 @@ namespace Monsajem_Incs.Net.Base.Socket
                     ThrowSocketClosed("_Send(byte[] Data)");
                 }
 
-                // WhenWhenAny completes with a faulted send task, awaiting it is
+                // WhenAny completes with a faulted send task, awaiting it is
                 // required to propagate the socket error to the caller.
                 await SendTask.ConfigureAwait(false);
 
